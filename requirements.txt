@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+openai
+pandas
+duckdb
+scipy
+matplotlib
+python-dotenv
+pytest
