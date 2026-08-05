@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Conversational Query Chat Agent</title>
+<style>
+  :root { --bg: #0f1115; --panel: #171a21; --border: #2a2e38; --text: #e6e8eb; --muted: #8b93a1; --accent: #4f8cff; --ok: #4caf7d; --err: #e6616f; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  .layout { display: flex; align-items: flex-start; justify-content: center; gap: 20px; padding: 24px; max-width: 1180px; margin: 0 auto; }
+  .wrap { max-width: 760px; flex: 1 1 auto; min-width: 0; }
+  h1 { font-size: 18px; font-weight: 600; margin-bottom: 4px; }
+  .titlebar { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  p.sub { color: var(--muted); font-size: 13px; margin-top: 0; margin-bottom: 20px; }
+  .chat { display: flex; flex-direction: column; gap: 14px; margin-bottom: 16px; }
+  .msg { padding: 12px 14px; border-radius: 10px; max-width: 85%; white-space: pre-wrap; line-height: 1.45; font-size: 14px; }
+  .user { align-self: flex-end; background: var(--accent); color: white; }
+  .assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); }
+  .meta { font-size: 11px; color: var(--muted); margin-top: 6px; word-break: break-word;}
+  .sql { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; background: #0b0d12; border: 1px solid var(--border); border-radius: 6px; padding: 8px; margin-top: 8px; overflow-x: auto; }
+  details.meta { margin-top: 8px; }
+  details.meta summary { cursor: pointer; color: var(--muted); }
+  img.chart { display: block; margin-top: 10px; max-width: 100%; border-radius: 6px; border: 1px solid var(--border); }
+  form { display: flex; gap: 8px; }
+  input { flex: 1; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); font-size: 14px; }
+  button { padding: 12px 18px; border-radius: 8px; border: none; background: var(--accent); color: white; font-size: 14px; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .suggestions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .suggestion-btn { padding: 7px 12px; border-radius: 999px; border: 1px solid var(--border); background: #1c2029; color: var(--text); font-size: 12.5px; cursor: pointer; }
+  .suggestion-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .suggestion-btn:disabled { opacity: 0.4; cursor: default; }
+
+  .debug-toggle { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); font-size: 12px; cursor: pointer; align-self: center; }
+  .debug-toggle.active { color: var(--accent); border-color: var(--accent); }
+
+  .debug-panel { width: 340px; flex: 0 0 340px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; max-height: calc(100vh - 48px); display: flex; flex-direction: column; position: sticky; top: 24px; }
+  .debug-panel.hidden { display: none; }
+  .debug-header { padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; }
+  .debug-header .status { font-size: 11px; }
+  .debug-header .status.live { color: var(--accent); }
+  .debug-header .status.idle { color: var(--muted); }
+  .debug-log { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; font-family: ui-monospace, Menlo, monospace; font-size: 11px; line-height: 1.5; }
+  .debug-empty { color: var(--muted); font-family: -apple-system, sans-serif; font-size: 12px; padding: 4px 2px; }
+  .debug-line { border-radius: 6px; padding: 6px 8px; background: #0b0d12; border: 1px solid var(--border); word-break: break-word; }
+  .debug-line .tag { display: inline-block; font-weight: 600; margin-right: 6px; }
+  .debug-line.llm .tag { color: var(--accent); }
+  .debug-line.tool_start .tag { color: #d9a441; }
+  .debug-line.tool_end.ok .tag { color: var(--ok); }
+  .debug-line.tool_end.err .tag { color: var(--err); }
+  .debug-line.final .tag { color: var(--ok); }
+  .debug-line.warn .tag { color: var(--err); }
+  .debug-args { color: var(--muted); margin-top: 2px; }
+  .debug-dur { float: right; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="layout">
+  <div class="wrap">
+    <div class="titlebar">
+      <div>
+        <h1>Conversational Query Chat Agent</h1>
+        <p class="sub">Ask me anything about machine sensor data! I'll ask clarifying questions if I needs to.</p>
+      </div>
+      <button type="button" id="debugToggle" class="debug-toggle active">debug: on</button>
+    </div>
+    <div class="chat" id="chat"></div>
+    <form id="form">
+      <input id="input" autocomplete="off" placeholder="e.g. what's the sensor data like" />
+      <button id="send">Send</button>
+    </form>
+  </div>
+
+  <aside class="debug-panel" id="debugPanel">
+    <div class="debug-header">
+      <span>Behind the scenes</span>
+      <span class="status idle" id="debugStatus">idle</span>
+    </div>
+    <div class="debug-log" id="debugLog">
+      <div class="debug-empty">Nothing yet - send a message to see the tool-calling loop live.</div>
+    </div>
+  </aside>
+</div>
+
+<script>
+let sessionId = null;
+const chat = document.getElementById('chat');
+const form = document.getElementById('form');
+const input = document.getElementById('input');
+const sendBtn = document.getElementById('send');
+const debugPanel = document.getElementById('debugPanel');
+const debugLog = document.getElementById('debugLog');
+const debugStatus = document.getElementById('debugStatus');
+const debugToggle = document.getElementById('debugToggle');
+
+debugToggle.addEventListener('click', () => {
+  const nowHidden = debugPanel.classList.toggle('hidden');
+  debugToggle.classList.toggle('active', !nowHidden);
+  debugToggle.textContent = nowHidden ? 'debug: off' : 'debug: on';
+});
+
+function addMessage(role, html) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + role;
+  div.innerHTML = html;
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+  return div;
+}
+
+function resetDebugLog() {
+  debugLog.innerHTML = '';
+  debugStatus.textContent = 'live';
+  debugStatus.className = 'status live';
+}
+
+function debugLine(cls, tag, bodyHtml, durationMs) {
+  const div = document.createElement('div');
+  div.className = 'debug-line ' + cls;
+  const dur = (durationMs !== undefined && durationMs !== null) ? `<span class="debug-dur">${durationMs}ms</span>` : '';
+  div.innerHTML = `<span class="tag">${tag}</span>${dur}<div>${bodyHtml}</div>`;
+  debugLog.appendChild(div);
+  debugLog.scrollTop = debugLog.scrollHeight;
+}
+
+function renderDebugEvent(evt) {
+  const esc = (s) => String(s).replace(/</g, '&lt;');
+  switch (evt.event) {
+    case 'llm_call':
+      debugLine('llm', `LLM call #${evt.iteration}`, `sending conversation + tool schema (max ${evt.max_iterations} iterations)`);
+      break;
+    case 'llm_response':
+      if (evt.tool_calls > 0) {
+        debugLine('llm', `LLM response #${evt.iteration}`, `requested ${evt.tool_calls} tool call(s)`, evt.duration_ms);
+      } else {
+        debugLine('llm', `LLM response #${evt.iteration}`, `final answer, no more tool calls`, evt.duration_ms);
+      }
+      break;
+    case 'tool_start':
+      debugLine('tool_start', `→ ${esc(evt.tool)}`, `<div class="debug-args">${esc(JSON.stringify(evt.args))}</div>`);
+      break;
+    case 'tool_end':
+      debugLine('tool_end ' + (evt.ok ? 'ok' : 'err'), evt.ok ? `✓ ${esc(evt.tool)}` : `✗ ${esc(evt.tool)}`, esc(evt.summary), evt.duration_ms);
+      break;
+    case 'max_iterations_reached':
+      debugLine('warn', 'stopped', `hit the ${evt.max_iterations}-iteration cap without a final answer`);
+      break;
+    default:
+      break;
+  }
+}
+
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const message = input.value.trim();
+  if (!message) return;
+  input.value = '';
+  sendMessage(message);
+});
+
+function setSuggestionsDisabled(disabled) {
+  document.querySelectorAll('.suggestion-btn').forEach(b => b.disabled = disabled);
+}
+
+async function sendMessage(message) {
+  addMessage('user', message.replace(/</g, '&lt;'));
+  sendBtn.disabled = true;
+  setSuggestionsDisabled(true);
+  resetDebugLog();
+  const thinking = addMessage('assistant', 'thinking…');
+
+  try {
+    const res = await fetch('/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, message }),
+    });
+    if (!res.ok || !res.body) throw new Error('request failed (' + res.status + ')');
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalData = null;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop(); // last chunk may be incomplete - keep it for next read
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const evt = JSON.parse(line);
+        if (evt.event === 'final') {
+          finalData = evt.data;
+        } else {
+          renderDebugEvent(evt);
+        }
+      }
+    }
+    if (buffer.trim()) {
+      const evt = JSON.parse(buffer);
+      if (evt.event === 'final') finalData = evt.data;
+    }
+
+    debugStatus.textContent = 'idle';
+    debugStatus.className = 'status idle';
+
+    if (!finalData) throw new Error('stream ended without a final response');
+    const data = finalData;
+    sessionId = data.session_id;
+
+    let html = data.reply.replace(/</g, '&lt;');
+
+    if (data.charts && data.charts.length) {
+      for (const c of data.charts) {
+        html += `<img class="chart" src="data:image/png;base64,${c.base64}" alt="${(c.title || '').replace(/"/g, '')}" />`;
+      }
+    }
+
+    const hasQueries = data.queries && data.queries.length;
+    const hasToolLog = data.tool_log && data.tool_log.length;
+    if (hasQueries || hasToolLog) {
+      html += `<details class="meta"><summary>details</summary>`;
+      if (hasQueries) {
+        for (const q of data.queries) {
+          html += `<div class="sql">${q.sql.replace(/</g, '&lt;')}</div><div class="meta">${q.row_count} rows</div>`;
+        }
+      }
+      if (hasToolLog) {
+        html += `<div class="meta" style="margin-top:6px">${JSON.stringify(data.tool_log).replace(/</g, '&lt;')}</div>`;
+      }
+      html += `</details>`;
+    }
+
+    thinking.innerHTML = html;
+
+    if (data.suggested_actions && data.suggested_actions.length) {
+      const box = document.createElement('div');
+      box.className = 'suggestions';
+      for (const action of data.suggested_actions) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'suggestion-btn';
+        btn.textContent = action.label;
+        btn.addEventListener('click', () => {
+          setSuggestionsDisabled(true);
+          sendMessage(action.prompt);
+        });
+        box.appendChild(btn);
+      }
+      thinking.appendChild(box);
+    }
+  } catch (err) {
+    thinking.innerHTML = 'Error: ' + err.message;
+    debugStatus.textContent = 'error';
+    debugStatus.className = 'status idle';
+  } finally {
+    sendBtn.disabled = false;
+    setSuggestionsDisabled(false);
+  }
+}
+</script>
+</body>
+</html>

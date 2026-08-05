@@ -1,0 +1,9 @@
+SMT_0415/
+
+.env
+
+__pycache__/
+
+venv/
+
+.vscode/
