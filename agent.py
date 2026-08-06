@@ -308,14 +308,19 @@ def _tool_make_chart(session, args, turn_state):
     columns = [c for c in (args.get("columns") or []) if c in df.columns]
     if not columns:
         return {"error": f"None of the requested columns are in that query result. Columns: {list(df.columns)}"}
-    anomaly_mask, point_anomalies = point_anomaly_mask_and_summary(df, columns)
+
+    highlight_outliers = bool(args.get("highlight_outliers"))
+    anomaly_mask, point_anomalies = (None, {})
+    if highlight_outliers:
+        anomaly_mask, point_anomalies = point_anomaly_mask_and_summary(df, columns)
+
     label = chart_label(df)
     turn_state["charts"].append({
         "title": f"{label} \u2014 {', '.join(columns)}" if label else ", ".join(columns),
         "base64": make_chart(df, columns, anomaly_mask=anomaly_mask),
     })
     turn_state.setdefault("signals", {})["chart_shown"] = True
-    return {"chart_added": True, "columns": columns, "point_anomalies": point_anomalies}
+    return {"chart_added": True, "columns": columns, "highlight_outliers": highlight_outliers, "point_anomalies": point_anomalies}
 
 
 GENERIC_TOOLS = [
@@ -400,17 +405,24 @@ GENERIC_TOOLS = [
     {"type": "function", "function": {
         "name": "make_chart",
         "description": (
-            "Render a time-series line chart of one or more columns from a previous query result, "
-            "with statistical outlier points colored red directly on the line. NOTE: run_sql-style "
-            "query tools already auto-chart the columns they queried - only use this for a "
-            "DIFFERENT view of already-fetched data: a subset of columns, or re-charting a "
-            "query_id whose auto-chart isn't what's needed anymore."
+            "Render a time-series line chart of one or more columns from a previous query result. "
+            "Plain by default. NOTE: run_sql-style query tools already auto-chart the columns "
+            "they queried - only use this for a DIFFERENT view of already-fetched data: a subset "
+            "of columns, or re-charting a query_id whose auto-chart isn't what's needed anymore."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "query_id": {"type": "string"},
                 "columns": {"type": "array", "items": {"type": "string"}},
+                "highlight_outliers": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true only when the user explicitly asked to check for anomalies/"
+                        "outliers/faults. Marks statistically flagged points in red. Defaults to "
+                        "false (plain chart)."
+                    ),
+                },
             },
             "required": ["query_id", "columns"],
         },
@@ -465,7 +477,13 @@ numbers you already have - a difference between two means, a percent change - ju
 yourself. A query tool can be called more than once (one call per time period) when a request
 needs comparing different slices of data - each gets its own query_id.
 
-When a chart has red-colored points or segments, these are statistical outliers
+Charts are plain (no red highlighting) by default - only turn on outlier highlighting
+(highlight_outliers=true on run_sql/make_chart, or check_cycle_anomaly) when the user is
+specifically asking to check for anomalies, outliers, or faults. Don't highlight outliers on a
+plain "show me the data"/"what does this look like" request, and especially not on the first
+chart of a conversation unless anomalies were what was actually asked about - unprompted red
+markings read as "something's wrong here" even when nothing was. When a chart DOES have
+red-colored points or segments (because highlighting was on), those are statistical outliers
 (|z-score| >= {ANOMALY_Z_THRESH:g} within that window) - mention them and roughly where they fall
 in your answer rather than just saying "there were some anomalies".
 

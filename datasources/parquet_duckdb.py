@@ -198,14 +198,24 @@ class ParquetDuckDBDataSource(DataSource):
                     "std/count) - not the full result, which can be huge. Reference query_id in "
                     "run_analysis/run_custom_code/compare_periods to reuse this result without "
                     "re-querying. If your SELECT includes queryable column(s) plus ts_epoch, a "
-                    "raw time-series chart is rendered and attached automatically, with "
-                    "statistical outlier points colored red directly on the line - you don't "
-                    "need to (and shouldn't) call make_chart for that same view afterwards."
+                    "plain raw time-series chart is rendered and attached automatically - you "
+                    "don't need to (and shouldn't) call make_chart for that same view afterwards. "
+                    "It is NOT anomaly-highlighted by default; pass highlight_outliers=true only "
+                    "when the user is specifically asking about anomalies/outliers/faults."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "sql": {"type": "string", "description": f"A single SELECT statement against `{self.table_name}`."},
+                        "highlight_outliers": {
+                            "type": "boolean",
+                            "description": (
+                                "Set true only when the user explicitly asked to check for "
+                                "anomalies/outliers/faults in this data. Marks statistically "
+                                "flagged points in red on the chart. Leave false/omitted for a "
+                                "plain 'show me the data' request - defaults to false."
+                            ),
+                        },
                     },
                     "required": ["sql"],
                 },
@@ -228,9 +238,12 @@ Dataset '{self.name}' (structured/SQL):
 3. Call run_sql to pull the rows you need - a single SELECT against `{self.table_name}`. Always
    include ts_epoch in your SELECT list if you want a chart or time/frequency-domain analysis.
 4. For general "what's the data like" questions, pull a representative window with run_sql (this
-   auto-renders the raw time-series chart and gives you min/max/mean/std) and describe it in
-   plain language - overall level and spread, any obvious trend, whether any points got flagged
-   (point_anomalies in the tool result, already colored red on the line).
+   auto-renders a plain raw time-series chart and gives you min/max/mean/std) and describe it in
+   plain language - overall level and spread, any obvious trend.
+5. Only pass highlight_outliers=true on run_sql (or call make_chart/run_analysis with anomaly
+   highlighting) when the user is specifically asking about anomalies, outliers, or faults in this
+   data - not on a plain "show me"/"what does this look like" request. Red dots on every chart by
+   default is distracting and implies a problem that may not be there.
 """
 
     # -- tool implementations ---------------------------------------------
@@ -270,11 +283,14 @@ Dataset '{self.name}' (structured/SQL):
         turn_state["queries"].append({"sql": sql_capped, "row_count": int(len(df))})
 
         numeric_cols = [c for c in df.columns if c in self.sensor_columns]
+        highlight_outliers = bool(args.get("highlight_outliers"))
 
         chart_added = False
         point_anomalies = {}
         if numeric_cols and not df.empty and "ts_epoch" in df.columns:
-            anomaly_mask, point_anomalies = point_anomaly_mask_and_summary(df, numeric_cols)
+            anomaly_mask = None
+            if highlight_outliers:
+                anomaly_mask, point_anomalies = point_anomaly_mask_and_summary(df, numeric_cols)
             label = chart_label(df)
             turn_state["charts"].append({
                 "title": f"{label} \u2014 {', '.join(numeric_cols)}" if label else ", ".join(numeric_cols),
@@ -302,16 +318,24 @@ Dataset '{self.name}' (structured/SQL):
             "preview_first_5_rows": _json_safe(df.head(5).to_dict(orient="records")) if not df.empty else [],
             "summary_stats": numeric_stats(df, numeric_cols),
             "chart_added": chart_added,
+            "highlight_outliers": highlight_outliers,
             "point_anomalies": point_anomalies,
             "note": (
                 "The raw time-series chart was already rendered and attached automatically - "
-                "don't call make_chart again for the same columns/query_id. point_anomalies "
-                f"gives, per column, how many points in this window were statistical outliers "
-                f"(|z-score| >= {ANOMALY_Z_THRESH:g} against this window's own mean/std); those "
-                "points are already colored red directly on the line in the chart - describe "
-                "them in plain language rather than repeating the raw numbers. Full result is "
-                "cached under query_id - reference it in run_analysis/run_custom_code rather "
-                "than re-querying."
+                "don't call make_chart again for the same columns/query_id. "
+                + (
+                    f"point_anomalies gives, per column, how many points in this window were "
+                    f"statistical outliers (|z-score| >= {ANOMALY_Z_THRESH:g} against this "
+                    "window's own mean/std); those points are already colored red directly on "
+                    "the line in the chart - describe them in plain language rather than "
+                    "repeating the raw numbers."
+                    if highlight_outliers else
+                    "highlight_outliers was false, so this chart is plain/unhighlighted (no red "
+                    "points) - re-run with highlight_outliers=true only if the user specifically "
+                    "wants an anomaly/outlier check."
+                )
+                + " Full result is cached under query_id - reference it in run_analysis/"
+                  "run_custom_code rather than re-querying."
             ),
         }
 
