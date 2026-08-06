@@ -1,16 +1,12 @@
 """
 Registers all built-in datasources with the global datasource registry
-(datasource.py) at import time. Registration is cheap/no-I/O; each
-datasource's .init() (which touches the filesystem/DB) is only called for
-the datasources actually listed in config.ACTIVE_DATASOURCES, from
-main.py's startup handler.
+(datasource.py) at import time.
 
 To add a new datasource:
   1. Implement it (subclass DataSource directly, or ParquetDuckDBDataSource
-     for another "DuckDB over parquet" dataset - see smt_parquet.py and
-     rag_stub.py for two different shapes of example).
+     for another "DuckDB over parquet" dataset - see smt_parquet.py).
   2. Register an instance below.
-  3. Add its name to ACTIVE_DATASOURCES (env var) to turn it on - no other
+  3. Add its name to ACTIVE_DATASOURCES (env var) to turn it on. No other
      code changes needed; agent.py picks it up automatically.
 """
 from datasource import register_datasource

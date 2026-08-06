@@ -3,13 +3,13 @@ Generic "DuckDB queries a folder of parquet files" datasource.
 
 This is the reusable base: point it at a different parquet dataset by
 passing different config (data dir, table/view name, schema description,
-"sensor"/queryable columns) and you get get_dataset_overview / get_schema /
+sensor/queryable columns) and you get get_dataset_overview / get_schema /
 run_sql tools for free, with the same SELECT-only validation, row capping,
-and auto-charting behavior as the original SMT_0415 setup - no new tool
+and auto-charting behavior as the original setup - no new tool
 code needed for a same-shape dataset (one row per timestamp, one or more
 parquet files).
 
-For a dataset with genuinely different structure/concepts (e.g. per-entity
+For a dataset with different structure/concepts (e.g. per-entity
 grouping like SMT's "cycles"), subclass this and add datasource-specific
 tools on top - see smt_parquet.py.
 """
@@ -46,9 +46,9 @@ class ParquetDuckDBDataSource(DataSource):
         human-friendly grouping shown to the model.
     schema_description: free-text schema block shown to the model via
         get_schema (include column names/types/meanings and any filtering
-        gotchas, e.g. "always filter on ts_epoch not ts_utc").
+        tricks, e.g. "always filter on ts_epoch not ts_utc").
     zip_path_env: optional env var pointing at a zip to auto-extract into
-        data_dir on first use (dev convenience).
+        data_dir on first use.
     default_row_limit: cap applied to any SELECT without its own LIMIT.
     """
 
@@ -73,7 +73,6 @@ class ParquetDuckDBDataSource(DataSource):
         # sensors just never sets this signal.
         self.vibration_columns = vibration_columns or []
 
-    # -- filesystem / DuckDB plumbing ----------------------------------
 
     def data_dir(self) -> str:
         return os.environ.get(self.data_dir_env, self.default_data_dir)
@@ -176,7 +175,7 @@ class ParquetDuckDBDataSource(DataSource):
             {"type": "function", "function": {
                 "name": "get_dataset_overview",
                 "description": (
-                    "Cheap, filename-derived facts about the dataset. Call this if you don't "
+                    "Filename-derived facts about the dataset. Call this if you don't "
                     "already know what's in the dataset - never assume."
                 ),
                 "parameters": {"type": "object", "properties": {}, "required": []},
@@ -201,7 +200,7 @@ class ParquetDuckDBDataSource(DataSource):
                     "plain raw time-series chart is rendered and attached automatically - you "
                     "don't need to (and shouldn't) call make_chart for that same view afterwards. "
                     "It is NOT anomaly-highlighted by default; pass highlight_outliers=true only "
-                    "when the user is specifically asking about anomalies/outliers/faults."
+                    "when the user is specifically asking about anomalies/outliers/faults/analysis."
                 ),
                 "parameters": {
                     "type": "object",
@@ -211,7 +210,7 @@ class ParquetDuckDBDataSource(DataSource):
                             "type": "boolean",
                             "description": (
                                 "Set true only when the user explicitly asked to check for "
-                                "anomalies/outliers/faults in this data. Marks statistically "
+                                "anomalies/outliers/faults/analysis in this data. Marks statistically "
                                 "flagged points in red on the chart. Leave false/omitted for a "
                                 "plain 'show me the data' request - defaults to false."
                             ),
@@ -242,8 +241,7 @@ Dataset '{self.name}' (structured/SQL):
    plain language - overall level and spread, any obvious trend.
 5. Only pass highlight_outliers=true on run_sql (or call make_chart/run_analysis with anomaly
    highlighting) when the user is specifically asking about anomalies, outliers, or faults in this
-   data - not on a plain "show me"/"what does this look like" request. Red dots on every chart by
-   default is distracting and implies a problem that may not be there.
+   data - not on a plain "show me"/"what does this look like" request. 
 """
 
     # -- tool implementations ---------------------------------------------
