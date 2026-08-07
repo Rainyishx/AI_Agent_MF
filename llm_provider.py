@@ -16,6 +16,7 @@ PROVIDER_REGISTRY; nothing else in the app needs to change.
 """
 import json
 import os
+import time as _time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
@@ -49,30 +50,74 @@ def _safe_json_loads(s):
         return {}
 
 
+class LLMProviderError(RuntimeError):
+    """Raised when the backend returned something that isn't a usable chat
+    completion (no choices) instead of a normal completion object -
+    typically an upstream/provider-side failure smuggled through as an
+    HTTP 200 (rate limit, provider overload, routing error), which is
+    common with free-tier or heavily-shared models. Kept distinct from
+    network/auth errors, which the SDK already raises properly on its own -
+    this is specifically the 'got a 200 but it wasn't actually a
+    completion' case that would otherwise surface as a confusing
+    AttributeError/TypeError deep in the response-parsing code."""
+    pass
+
+
 # ---------------------------------------------------------------------------
 # OpenAI-compatible (OpenRouter, OpenAI, vLLM, LM Studio, ...)
 # ---------------------------------------------------------------------------
 
 class OpenAICompatibleProvider(LLMProvider):
-    def __init__(self, model: str, api_key: str = None, base_url: str = None):
+    def __init__(self, model: str, api_key: str = None, base_url: str = None, max_retries: int = 2):
         from openai import OpenAI
         self.model = model
+        self.max_retries = max_retries
         self._client = OpenAI(base_url=base_url, api_key=api_key or "not-set")
 
+    @staticmethod
+    def _response_error_detail(resp) -> str:
+        """Best-effort extraction of whatever the backend actually sent back
+        when there's no usable `choices` - so a failure is diagnosable
+        instead of just 'NoneType is not subscriptable'."""
+        try:
+            return json.dumps(resp.model_dump(), default=str)[:800]
+        except Exception:
+            return str(resp)[:800]
+
     def chat(self, messages, tools=None, temperature=0.4, max_tokens=900):
-        resp = self._client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
+        last_detail = None
+        for attempt in range(self.max_retries + 1):
+            resp = self._client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                tools=tools,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            choices = getattr(resp, "choices", None)
+            if choices:
+                msg = choices[0].message
+                tool_calls = [
+                    ToolCall(id=tc.id, name=tc.function.name, arguments=_safe_json_loads(tc.function.arguments))
+                    for tc in (msg.tool_calls or [])
+                ]
+                return LLMResponse(content=msg.content or "", tool_calls=tool_calls)
+
+            # HTTP 200 but no real completion - almost always an upstream
+            # error the proxy passed through instead of raising. Retry a
+            # couple times (transient overload/rate-limit is common on
+            # free-tier models) before giving up with full diagnostics.
+            last_detail = self._response_error_detail(resp)
+            if attempt < self.max_retries:
+                _time.sleep(1.5 * (attempt + 1))
+                continue
+
+        raise LLMProviderError(
+            f"Model '{self.model}' returned no completion after {self.max_retries + 1} attempt(s) - "
+            "this is an upstream failure (rate limit, provider overload, or a routing error on "
+            "the backend), not something wrong with the request itself. This is especially common "
+            "on free-tier/heavily-shared OpenRouter models under load. Raw response: " + str(last_detail)
         )
-        msg = resp.choices[0].message
-        tool_calls = [
-            ToolCall(id=tc.id, name=tc.function.name, arguments=_safe_json_loads(tc.function.arguments))
-            for tc in (msg.tool_calls or [])
-        ]
-        return LLMResponse(content=msg.content or "", tool_calls=tool_calls)
 
 
 # ---------------------------------------------------------------------------

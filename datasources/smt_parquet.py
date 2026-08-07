@@ -2,14 +2,13 @@
 The original SMT_0415 CNC sensor dataset, now expressed as a DataSource
 plugin instead of hardwired into agent.py. Reuses ParquetDuckDBDataSource
 for the generic overview/schema/run_sql mechanics, and adds the one
-genuinely dataset-specific concept: cycles per tool, with
+dataset-specific concept: cycles per tool, with
 check_cycle_anomaly baselining a cycle against that tool's own history.
 
 To point this whole app at a *different* dataset with the same shape (one
 row per timestamp across parquet files) but different columns, you don't
 need to touch this file - instantiate ParquetDuckDBDataSource directly with
-new config. This file exists because SMT_0415 additionally has the
-cycle/tool_number grouping concept that a generic parquet dataset doesn't.
+new config. 
 """
 import glob
 import os
@@ -21,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 from datasources.parquet_duckdb import ParquetDuckDBDataSource, dates_in_range
-from charting import chart_label, compare_dataframes
+from charting import compare_dataframes
 
 TOOL_NUMBERS = [301, 502]
 
@@ -67,7 +66,7 @@ Columns:
   - cycle_invalid_reasons TEXT
 
 IMPORTANT: always filter time using ts_epoch (integer comparison), never parse
-or compare ts_utc as a string - its exact format on disk isn't guaranteed.
+or compare ts_utc as a string.
 Always filter by tool_number for a single-tool question.
 """
 
@@ -173,8 +172,7 @@ class SMTParquetDataSource(ParquetDuckDBDataSource):
                     "time range, filter like: ts_epoch BETWEEN epoch(TIMESTAMP '2026-04-15 "
                     "02:00:00') AND epoch(TIMESTAMP '2026-04-15 02:10:00'). ALSO pass "
                     "start_time/end_time or cycle_start(+cycle_end) as separate arguments below, "
-                    "matching your WHERE clause - this lets the system skip opening irrelevant "
-                    "files instead of scanning the whole dataset."
+                    "matching your WHERE clause."
                 )
                 t["function"]["parameters"]["properties"].update({
                     "start_time": {"type": "string", "description": "YYYY-MM-DD HH:MM:SS (UTC), if filtering by time range."},
@@ -190,7 +188,7 @@ class SMTParquetDataSource(ParquetDuckDBDataSource):
                 "period needed. Computes per-cycle time-domain stats (mean/std/rms/crest_factor/"
                 "kurtosis/skewness/peak_to_peak) across the tool's other valid cycles, z-scores "
                 "the target cycle's stats against that population, and flags anything with |z| "
-                ">= z_threshold (default 3.0). If the cycle IS flagged, it automatically fetches "
+                ">= z_threshold. If the cycle IS flagged, it automatically fetches "
                 "the target cycle plus the single most 'typical' historical cycle and generates "
                 "the same time-series/FFT overlay charts and new-peak detection as compare_periods, "
                 "with anomalous points marked. This is the preferred first step for 'is this cycle "

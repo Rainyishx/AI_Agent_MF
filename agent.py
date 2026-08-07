@@ -5,7 +5,7 @@ import uuid
 
 import pandas as pd
 
-from llm_provider import get_llm_provider
+from llm_provider import get_llm_provider, LLMProviderError
 from config import ACTIVE_DATASOURCE_NAMES
 import datasources  # noqa: F401 - import triggers datasource registration (see datasources/__init__.py)
 from datasource import get_active_datasources
@@ -27,7 +27,7 @@ ACTIVE_DATASOURCES = get_active_datasources(ACTIVE_DATASOURCE_NAMES)
 
 CHART_ANALYSIS_TYPES = {"fft", "boxplot", "histogram", "envelope"}
 
-MAX_TOOL_ITERATIONS = 6
+MAX_TOOL_ITERATIONS = 8  # bumped from 6 as a safety margin now that run_analysis batches - see below
 MAX_CACHED_QUERIES = 8
 MAX_HISTORY_MESSAGES = 30
 MAX_REPLY_TOKENS = 900
@@ -149,20 +149,7 @@ def _tool_get_available_analyses(session, args, turn_state):
     }
 
 
-def _tool_run_analysis(session, args, turn_state):
-    df = session["query_cache"].get(args.get("query_id"))
-    if df is None:
-        return {"error": "Unknown or expired query_id - run a query tool again."}
-    column = args.get("column")
-    if column not in df.columns:
-        return {"error": f"Column '{column}' isn't in that query result. Columns: {list(df.columns)}"}
-    values = pd.to_numeric(df[column], errors="coerce").dropna().to_numpy()
-    if len(values) == 0:
-        return {"error": f"No numeric data in column '{column}' for that result."}
-
-    name = (args.get("analysis") or "").strip().lower()
-    signals = turn_state.setdefault("signals", {})
-
+def _run_one_analysis(name: str, df: pd.DataFrame, values, column: str, args: dict, turn_state: dict, signals: dict) -> dict:
     if name == "fft":
         if "ts_epoch" not in df.columns:
             return {"error": "FFT needs ts_epoch in the query result - include it in your SELECT and re-run."}
@@ -227,6 +214,38 @@ def _tool_run_analysis(session, args, turn_state):
     if val is None:
         return {"error": f"Unknown analysis '{name}'. Call get_available_analyses, or use run_custom_code for anything else."}
     return {"result": val}
+
+
+def _tool_run_analysis(session, args, turn_state):
+    df = session["query_cache"].get(args.get("query_id"))
+    if df is None:
+        return {"error": "Unknown or expired query_id - run a query tool again."}
+    column = args.get("column")
+    if column not in df.columns:
+        return {"error": f"Column '{column}' isn't in that query result. Columns: {list(df.columns)}"}
+    values = pd.to_numeric(df[column], errors="coerce").dropna().to_numpy()
+    if len(values) == 0:
+        return {"error": f"No numeric data in column '{column}' for that result."}
+
+    # Accept either a single name ("analysis") or a batch ("analyses") -
+    # batching multiple registry stats (mean/std/rms/kurtosis/...) on the
+    # same column into ONE tool call instead of one call per stat matters a
+    # lot given the iteration cap on the tool-calling loop.
+    requested = args.get("analyses")
+    if requested is None:
+        requested = args.get("analysis")
+    if isinstance(requested, str):
+        requested = [requested]
+    requested = [str(a).strip().lower() for a in (requested or []) if str(a).strip()]
+    if not requested:
+        return {"error": "Provide 'analyses' (a name, or a list of names to batch in one call) - call get_available_analyses if unsure what's available."}
+
+    signals = turn_state.setdefault("signals", {})
+    results = {name: _run_one_analysis(name, df, values, column, args, turn_state, signals) for name in requested}
+
+    if len(requested) == 1:
+        return results[requested[0]]  # keep the simple single-analysis shape when only one was asked for
+    return {"results": results}
 
 
 def _tool_run_custom_code(session, args, turn_state):
@@ -332,23 +351,32 @@ GENERIC_TOOLS = [
     {"type": "function", "function": {
         "name": "run_analysis",
         "description": (
-            "Run a built-in analysis (see get_available_analyses) on a column from a previous "
-            "query result. Chart-type analyses (fft/boxplot/histogram/envelope) render and attach "
-            "a chart automatically. 'envelope' is Hilbert-transform envelope/demodulation analysis "
-            "for detecting early-stage bearing defects - it reports a fault repetition rate, not a "
-            "vibration frequency; optionally pass low_hz/high_hz to bandpass to the structural "
-            "resonance region first, which usually gives a cleaner result than running unfiltered."
+            "Run one or more built-in analyses (see get_available_analyses) on a column from a "
+            "previous query result. IMPORTANT: if you need several stats on the same column (e.g. "
+            "mean, std, rms, kurtosis), request them all in ONE call via 'analyses' - a list - "
+            "rather than one call per stat; each call costs a full round trip and there's a cap on "
+            "how many tool calls fit in one turn. Chart-type analyses (fft/boxplot/histogram/"
+            "envelope) render and attach a chart automatically and can be mixed into the same "
+            "'analyses' list as plain stats. 'envelope' is Hilbert-transform envelope/demodulation "
+            "analysis for detecting early-stage bearing defects - it reports a fault repetition "
+            "rate, not a vibration frequency; optionally pass low_hz/high_hz to bandpass to the "
+            "structural resonance region first, which usually gives a cleaner result than running "
+            "unfiltered."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "query_id": {"type": "string"},
                 "column": {"type": "string"},
-                "analysis": {"type": "string", "description": "e.g. 'rms', 'kurtosis', 'crest_factor', 'fft', 'boxplot', 'histogram', 'envelope'"},
+                "analyses": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": "One or more of: 'mean', 'std', 'variance', 'rms', 'peak_to_peak', 'kurtosis', 'skewness', 'crest_factor', 'mean_abs_deviation', 'fft', 'boxplot', 'histogram', 'envelope'. Prefer this over 'analysis' whenever more than one stat is needed.",
+                },
+                "analysis": {"type": "string", "description": "Shorthand for analyses=[this] when only one stat is needed."},
                 "low_hz": {"type": "number", "description": "Only used for 'envelope' - lower bound of an optional bandpass filter applied before demodulation."},
                 "high_hz": {"type": "number", "description": "Only used for 'envelope' - upper bound of the optional bandpass filter."},
             },
-            "required": ["query_id", "column", "analysis"],
+            "required": ["query_id", "column"],
         },
     }},
     {"type": "function", "function": {
@@ -472,10 +500,12 @@ Always use the tools below to find out what's actually in the datasets on reques
 guessing or carrying assumptions over from a different conversation.
 {datasource_sections}
 For real statistics beyond what you can eyeball (kurtosis, FFT, boxplot/histogram, custom signal
-processing), use run_analysis or run_custom_code - don't guess numbers. For simple arithmetic on
-numbers you already have - a difference between two means, a percent change - just compute it
-yourself. A query tool can be called more than once (one call per time period) when a request
-needs comparing different slices of data - each gets its own query_id.
+processing), use run_analysis or run_custom_code - don't guess numbers. When several stats are
+wanted on the same column, request them together in one run_analysis call via 'analyses' (a list)
+instead of one call per stat - there's a cap on tool calls per turn, and one-per-stat wastes it.
+For simple arithmetic on numbers you already have - a difference between two means, a percent
+change - just compute it yourself. A query tool can be called more than once (one call per time
+period) when a request needs comparing different slices of data - each gets its own query_id.
 
 Charts are plain (no red highlighting) by default - only turn on outlier highlighting
 (highlight_outliers=true on run_sql/make_chart, or check_cycle_anomaly) when the user is
@@ -591,12 +621,27 @@ def handle_message_stream(session_id: str, user_message: str):
     for iteration in range(MAX_TOOL_ITERATIONS):
         t0 = time.perf_counter()
         yield {"event": "llm_call", "iteration": iteration + 1, "max_iterations": MAX_TOOL_ITERATIONS}
-        resp = MAIN_LLM.chat(
-            messages=messages_for_api,
-            tools=TOOLS,
-            temperature=0.4,
-            max_tokens=MAX_REPLY_TOKENS,
-        )
+        try:
+            resp = MAIN_LLM.chat(
+                messages=messages_for_api,
+                tools=TOOLS,
+                temperature=0.4,
+                max_tokens=MAX_REPLY_TOKENS,
+            )
+        except LLMProviderError as e:
+            # Upstream/provider failure (rate limit, overload, routing error)
+            # rather than a bug in the request - surface it to the user as a
+            # normal reply instead of crashing the stream, and log the full
+            # detail for debugging via the debug event.
+            duration_ms = round((time.perf_counter() - t0) * 1000)
+            yield {"event": "llm_error", "iteration": iteration + 1, "duration_ms": duration_ms, "detail": str(e)}
+            final_text = (
+                "The model backend didn't return a usable response just now - this is usually a "
+                "temporary rate-limit or overload issue upstream, not something wrong with your "
+                "question. Please try again in a moment."
+            )
+            session["messages"].append({"role": "assistant", "content": final_text})
+            break
         duration_ms = round((time.perf_counter() - t0) * 1000)
 
         if not resp.tool_calls:
